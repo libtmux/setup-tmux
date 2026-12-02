@@ -918,3 +918,37 @@ def test_action_yml_security_and_contract() -> None:
         setup_tmux.sha256_file(sample)
         == hashlib.sha256(sample.read_bytes()).hexdigest()
     )
+
+
+def test_plan_bare_branch_name_and_unknown_ref(tmp_path: pathlib.Path) -> None:
+    sha = "a" * 40
+
+    def fake_git(repo: str, ref: str, kind: str | None) -> str:
+        if ref in ("master", "release_3.8a") and kind == "ref":
+            return sha
+        raise setup_tmux.SetupTmuxError(f"{repo} has no ref matching {ref!r}")
+
+    for bare in ("master", "release_3.8a"):
+        plan = setup_tmux.resolve_install_plan(
+            version=bare,
+            fetcher=_no_net,
+            git_resolver=fake_git,
+            os_override="linux",
+            arch_override="x86_64",
+            runner_temp=tmp_path,
+        )
+        assert plan["mode"] == "source"
+        assert plan["source_kind"] == "git"
+        assert plan["git_ref"] == bare
+        assert plan["source"] == sha
+        assert plan["bundle_libevent"] is True
+
+    with pytest.raises(setup_tmux.SetupTmuxError, match="unknown tmux version"):
+        setup_tmux.resolve_install_plan(
+            version="not-a-real-ref",
+            fetcher=_no_net,
+            git_resolver=fake_git,
+            os_override="linux",
+            arch_override="x86_64",
+            runner_temp=tmp_path,
+        )

@@ -972,28 +972,51 @@ def resolve_install_plan(
             else raw_version
         )
         if not is_release_version(resolved_ver):
-            raise SetupTmuxError(
-                f"unknown tmux version {raw_version!r}: use a tmux release "
-                "(such as 3.8), latest, preview, or a git ref "
-                "(rev:<sha>, tag:<tag>, branch:<name>, ref:<ref>)"
-            )
-        release = resolved_ver
-        key_label = resolved_ver
-        pinned = pinned_by_ver.get(resolved_ver)
+            try:
+                bare_ref = validate_ref(resolved_ver)
+                source = resolve_commit(repo_clean, bare_ref, "ref")
+            except SetupTmuxError as exc:
+                raise SetupTmuxError(
+                    f"unknown tmux version {raw_version!r} ({exc}): use a tmux release "
+                    "(such as 3.8), latest, preview, or a git ref "
+                    "(rev:<sha>, tag:<tag>, branch:<name>, ref:<ref>)"
+                ) from exc
+            git_ref = bare_ref
+            git_ref_kind = "ref"
+            mode = "source"
+            source_kind = "git"
+            key_label = bare_ref
+        else:
+            release = resolved_ver
+            key_label = resolved_ver
+            pinned = pinned_by_ver.get(resolved_ver)
 
-        if not needs_source and pinned and isinstance(pinned.get("prebuilt"), dict):
-            pre_sha = pinned["prebuilt"].get(target)
-            if pre_sha:
-                mode = "prebuilt"
-                source_kind = "prebuilt"
-                url = (
-                    f"{TMUX_BUILDS_BASE}/v{resolved_ver}/"
-                    f"tmux-{resolved_ver}-{target}.tar.gz"
-                )
-                source = require_sha256(
-                    pre_sha, f"tmux {resolved_ver} ({target})", "check releases.json"
-                )
-            else:
+            if not needs_source and pinned and isinstance(pinned.get("prebuilt"), dict):
+                pre_sha = pinned["prebuilt"].get(target)
+                if pre_sha:
+                    mode = "prebuilt"
+                    source_kind = "prebuilt"
+                    url = (
+                        f"{TMUX_BUILDS_BASE}/v{resolved_ver}/"
+                        f"tmux-{resolved_ver}-{target}.tar.gz"
+                    )
+                    source = require_sha256(
+                        pre_sha,
+                        f"tmux {resolved_ver} ({target})",
+                        "check releases.json",
+                    )
+                else:
+                    mode = "source"
+                    source_kind = "tarball"
+                    url = (
+                        f"{TMUX_TARBALL_BASE}/{resolved_ver}/tmux-{resolved_ver}.tar.gz"
+                    )
+                    source = require_sha256(
+                        pinned["tarball_sha256"],
+                        f"tmux-{resolved_ver}.tar.gz",
+                        "check releases.json",
+                    )
+            elif pinned:
                 mode = "source"
                 source_kind = "tarball"
                 url = f"{TMUX_TARBALL_BASE}/{resolved_ver}/tmux-{resolved_ver}.tar.gz"
@@ -1002,49 +1025,40 @@ def resolve_install_plan(
                     f"tmux-{resolved_ver}.tar.gz",
                     "check releases.json",
                 )
-        elif pinned:
-            mode = "source"
-            source_kind = "tarball"
-            url = f"{TMUX_TARBALL_BASE}/{resolved_ver}/tmux-{resolved_ver}.tar.gz"
-            source = require_sha256(
-                pinned["tarball_sha256"],
-                f"tmux-{resolved_ver}.tar.gz",
-                "check releases.json",
-            )
-        else:
-            prebuilt_url: str | None = None
-            prebuilt_sha: str | None = None
-            if not needs_source:
-                pre_rel = fetch(
-                    f"https://api.github.com/repos/tmux/tmux-builds/releases/tags/v{resolved_ver}",
-                    True,
-                )
-                prebuilt_url, prebuilt_sha = _find_prebuilt_asset(
-                    pre_rel, target, resolved_ver
-                )
-            if prebuilt_url and prebuilt_sha:
-                mode = "prebuilt"
-                source_kind = "prebuilt"
-                url = prebuilt_url
-                source = prebuilt_sha
             else:
-                src_rel = fetch(
-                    f"https://api.github.com/repos/tmux/tmux/releases/tags/{resolved_ver}",
-                    False,
-                )
-                tar_url, tar_sha = _find_tarball_asset(src_rel, resolved_ver)
-                if not tar_url:
-                    raise SetupTmuxError(
-                        f"release tarball tmux-{resolved_ver}.tar.gz not found on tmux/tmux"
+                prebuilt_url: str | None = None
+                prebuilt_sha: str | None = None
+                if not needs_source:
+                    pre_rel = fetch(
+                        f"https://api.github.com/repos/tmux/tmux-builds/releases/tags/v{resolved_ver}",
+                        True,
                     )
-                source = require_sha256(
-                    tar_sha,
-                    f"tmux-{resolved_ver}.tar.gz",
-                    f"use tag:{resolved_ver} to build from git instead",
-                )
-                mode = "source"
-                source_kind = "tarball"
-                url = tar_url
+                    prebuilt_url, prebuilt_sha = _find_prebuilt_asset(
+                        pre_rel, target, resolved_ver
+                    )
+                if prebuilt_url and prebuilt_sha:
+                    mode = "prebuilt"
+                    source_kind = "prebuilt"
+                    url = prebuilt_url
+                    source = prebuilt_sha
+                else:
+                    src_rel = fetch(
+                        f"https://api.github.com/repos/tmux/tmux/releases/tags/{resolved_ver}",
+                        False,
+                    )
+                    tar_url, tar_sha = _find_tarball_asset(src_rel, resolved_ver)
+                    if not tar_url:
+                        raise SetupTmuxError(
+                            f"release tarball tmux-{resolved_ver}.tar.gz not found on tmux/tmux"
+                        )
+                    source = require_sha256(
+                        tar_sha,
+                        f"tmux-{resolved_ver}.tar.gz",
+                        f"use tag:{resolved_ver} to build from git instead",
+                    )
+                    mode = "source"
+                    source_kind = "tarball"
+                    url = tar_url
 
     should_bundle_libevent = mode == "source" and bundle_mode in ("auto", "true")
     eff_image_os = (

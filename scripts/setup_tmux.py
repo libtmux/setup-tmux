@@ -54,20 +54,6 @@ APT_ATTEMPTS = 3
 APT_TIMEOUT = 180
 APT_KILL_AFTER = 10
 
-LINUX_BASE_PACKAGES = (
-    "autoconf",
-    "automake",
-    "bison",
-    "build-essential",
-    "libncurses-dev",
-    "pkg-config",
-)
-MACOS_BASE_TOOLS = (
-    ("autoconf", "autoconf"),
-    ("automake", "automake"),
-    ("pkg-config", "pkg-config"),
-)
-
 GIT_ENV_STRIP = (
     "GIT_DIR",
     "GIT_WORK_TREE",
@@ -207,6 +193,40 @@ def detect_platform(
         )
 
     return os_name, cache_arch, f"{os_name}-{prebuilt_arch}"
+
+
+def detect_os_abi(
+    os_name: str,
+    *,
+    os_release_path: pathlib.Path = pathlib.Path("/etc/os-release"),
+) -> str:
+    """Return a stable OS ABI tag (`ubuntu-26.04`, `macos-15`) for source caches.
+
+    Avoids GitHub's weekly `ImageVersion` patch numbers so rolling runner
+    images keep valid cache hits; `validate` still probes restored binaries.
+    """
+    if os_name == "macos":
+        mac_ver = platform.mac_ver()[0]
+        major = mac_ver.split(".")[0] if mac_ver else ""
+        return f"macos-{major}" if major.isdigit() else "macos"
+    if os_name == "linux":
+        if os_release_path.is_file():
+            info: dict[str, str] = {}
+            for line in os_release_path.read_text(
+                encoding="utf-8", errors="replace"
+            ).splitlines():
+                if "=" in line and not line.lstrip().startswith("#"):
+                    key, val = line.split("=", 1)
+                    info[key.strip()] = val.strip().strip('"').strip("'")
+            distro = info.get("ID", "").lower()
+            ver = info.get("VERSION_ID", "").lower()
+            if distro and ver:
+                return f"{distro}-{ver}"
+            if distro:
+                return distro
+        image_os = (os.environ.get("ImageOS") or "").strip().lower()
+        return image_os or "linux"
+    return os_name or "unknown"
 
 
 def parse_release_version(version: str) -> tuple[int, int, str] | None:
@@ -670,6 +690,8 @@ def safe_extract_tar_gz(archive: pathlib.Path, dest: pathlib.Path) -> None:
                     shutil.copyfileobj(extracted, out_fh, length=65536)
                 mode = 0o755 if (member.mode & 0o111) else 0o644
                 os.chmod(target, mode)
+                if member.mtime and member.mtime > 0:
+                    os.utime(target, (member.mtime, member.mtime))
 
 
 def _find_prebuilt_asset(
@@ -824,8 +846,7 @@ def build_cache_key(
     cache_arch: str,
     version_or_slug: str,
     source: str,
-    image_os: str,
-    image_version: str,
+    os_abi: str,
     configure_args: Sequence[str],
     patch_hashes: Sequence[str],
     bundle_libevent: bool,
@@ -839,8 +860,7 @@ def build_cache_key(
         )
     payload = {
         "source": source,
-        "image_os": image_os,
-        "image_version": image_version,
+        "os_abi": os_abi,
         "arch": cache_arch,
         "configure_args": list(configure_args),
         "patch_hashes": list(patch_hashes),
@@ -871,8 +891,7 @@ def resolve_install_plan(
     git_resolver: Callable[[str, str, str | None], str] | None = None,
     os_override: str | None = None,
     arch_override: str | None = None,
-    image_os: str | None = None,
-    image_version: str | None = None,
+    os_abi: str | None = None,
     recipe_hash: str | None = None,
     runner_temp: pathlib.Path | None = None,
     base_dir: pathlib.Path | None = None,
@@ -1061,16 +1080,7 @@ def resolve_install_plan(
                     url = tar_url
 
     should_bundle_libevent = mode == "source" and bundle_mode in ("auto", "true")
-    eff_image_os = (
-        image_os
-        if image_os is not None
-        else (os.environ.get("ImageOS") or platform.system().lower())
-    )
-    eff_image_ver = (
-        image_version
-        if image_version is not None
-        else (os.environ.get("ImageVersion") or platform.release())
-    )
+    eff_os_abi = os_abi if os_abi is not None else detect_os_abi(os_name)
     eff_recipe_hash = (
         recipe_hash if recipe_hash is not None else sha256_file(SCRIPT_PATH)
     )
@@ -1082,8 +1092,7 @@ def resolve_install_plan(
         cache_arch=cache_arch,
         version_or_slug=key_label,
         source=source,
-        image_os=eff_image_os,
-        image_version=eff_image_ver,
+        os_abi=eff_os_abi,
         configure_args=configure_args,
         patch_hashes=patch_hashes,
         bundle_libevent=should_bundle_libevent,
@@ -1114,6 +1123,7 @@ def resolve_install_plan(
         "git_ref": git_ref,
         "git_ref_kind": git_ref_kind,
         "os": os_name,
+        "os_abi": eff_os_abi,
         "arch": cache_arch,
         "target": target,
         "prefix": str(resolved_prefix),
@@ -1354,6 +1364,10 @@ def run_apt_with_retries(
     runner = execute if execute is not None else _default_exec
     apt_cmd = privileged_cmd(
         [
+            "env",
+            "DEBIAN_FRONTEND=noninteractive",
+            "NEEDRESTART_MODE=l",
+            "NEEDRESTART_SUSPEND=1",
             "timeout",
             f"--kill-after={APT_KILL_AFTER}",
             str(timeout),
@@ -1377,6 +1391,8 @@ def run_apt_with_retries(
 
 
 def _dpkg_installed(package: str) -> bool:
+    if shutil.which("dpkg-query") is None:
+        return False
     proc = subprocess.run(
         ["dpkg-query", "-W", "-f=${Status}\n", package],
         check=False,
@@ -1386,16 +1402,23 @@ def _dpkg_installed(package: str) -> bool:
     return proc.returncode == 0 and "install ok installed" in proc.stdout
 
 
+def _pkg_config_exists(pkg: str, *, env: Mapping[str, str] | None = None) -> bool:
+    if shutil.which("pkg-config") is None:
+        return False
+    return (
+        subprocess.run(
+            ["pkg-config", "--exists", pkg],
+            check=False,
+            capture_output=True,
+            env=env,
+        ).returncode
+        == 0
+    )
+
+
 def _has_system_libevent(os_name: str, arch: str) -> bool:
     for pkg in ("libevent_core >= 2", "libevent >= 2"):
-        if (
-            subprocess.run(
-                ["pkg-config", "--exists", pkg],
-                check=False,
-                capture_output=True,
-            ).returncode
-            == 0
-        ):
+        if _pkg_config_exists(pkg):
             return True
     if os_name == "macos":
         brew_prefix = "/opt/homebrew" if arch == "arm64" else "/usr/local"
@@ -1408,31 +1431,105 @@ def _has_system_libevent(os_name: str, arch: str) -> bool:
                 os.environ.get("PKG_CONFIG_PATH"), str(pc_dir), ":"
             )
             for pkg in ("libevent_core >= 2", "libevent >= 2"):
-                if (
-                    subprocess.run(
-                        ["pkg-config", "--exists", pkg],
-                        check=False,
-                        capture_output=True,
-                        env=env,
-                    ).returncode
-                    == 0
-                ):
+                if _pkg_config_exists(pkg, env=env):
                     return True
     return False
+
+
+def _plan_needs_autotools(plan: Mapping[str, Any]) -> bool:
+    return plan.get("source_kind") == "git" or bool(plan.get("patches"))
+
+
+def missing_linux_packages(
+    plan: Mapping[str, Any],
+    *,
+    which: Callable[[str], str | None] = shutil.which,
+    dpkg_installed: Callable[[str], bool] = _dpkg_installed,
+    pkg_config_exists: Callable[[str], bool] = _pkg_config_exists,
+    has_libevent: Callable[[], bool] | None = None,
+    has_libc_headers: Callable[[], bool] | None = None,
+) -> list[str]:
+    """Return only the apt packages actually missing for this source build."""
+    missing: list[str] = []
+    has_cc = any(which(cmd) is not None for cmd in ("cc", "gcc", "clang"))
+    has_make = which("make") is not None
+    libc_ok = (
+        has_libc_headers()
+        if has_libc_headers is not None
+        else (
+            pathlib.Path("/usr/include/stdio.h").is_file()
+            or dpkg_installed("libc6-dev")
+        )
+    )
+    if not (has_cc and has_make and libc_ok):
+        missing.append("build-essential")
+
+    if not any(which(cmd) is not None for cmd in ("bison", "yacc", "byacc")):
+        missing.append("bison")
+
+    has_pkg_config = which("pkg-config") is not None
+    if not has_pkg_config:
+        missing.append("pkg-config")
+
+    ncurses_ok = (
+        has_pkg_config
+        and (pkg_config_exists("ncursesw") or pkg_config_exists("ncurses"))
+    ) or dpkg_installed("libncurses-dev")
+    if not ncurses_ok:
+        missing.append("libncurses-dev")
+
+    if _plan_needs_autotools(plan):
+        if which("autoconf") is None:
+            missing.append("autoconf")
+        if which("automake") is None or which("aclocal") is None:
+            missing.append("automake")
+
+    if not bool(plan["bundle_libevent"]):
+        libevent_ok = (
+            has_libevent()
+            if has_libevent is not None
+            else _has_system_libevent("linux", plan["arch"])
+        )
+        if not libevent_ok:
+            missing.append("libevent-dev")
+
+    return missing
+
+
+def missing_macos_formulae(
+    plan: Mapping[str, Any],
+    *,
+    which: Callable[[str], str | None] = shutil.which,
+    has_libevent: Callable[[], bool] | None = None,
+) -> list[str]:
+    """Return only the Homebrew formulae actually missing for this source build."""
+    formulae: list[str] = []
+    if which("pkg-config") is None:
+        formulae.append("pkg-config")
+    if _plan_needs_autotools(plan):
+        if which("autoconf") is None:
+            formulae.append("autoconf")
+        if which("automake") is None or which("aclocal") is None:
+            formulae.append("automake")
+    if not bool(plan["bundle_libevent"]):
+        libevent_ok = (
+            has_libevent()
+            if has_libevent is not None
+            else _has_system_libevent("macos", plan["arch"])
+        )
+        if not libevent_ok:
+            formulae.append("libevent")
+    return formulae
 
 
 def install_os_dependencies(plan: Mapping[str, Any]) -> None:
     """Install missing OS build packages for a source build."""
     os_name = plan["os"]
-    bundle_libevent = bool(plan["bundle_libevent"])
 
     if os_name == "linux":
-        packages = list(LINUX_BASE_PACKAGES)
-        if not bundle_libevent:
-            packages.append("libevent-dev")
-        missing = [pkg for pkg in packages if not _dpkg_installed(pkg)]
+        missing = missing_linux_packages(plan)
         if not missing:
-            print("All required apt packages are already installed.", flush=True)
+            print("All required Linux build tools are already installed.", flush=True)
             return
         print(f"Installing apt packages: {' '.join(missing)}", flush=True)
         run_apt_with_retries(["update"])
@@ -1440,12 +1537,7 @@ def install_os_dependencies(plan: Mapping[str, Any]) -> None:
         return
 
     if os_name == "macos":
-        brew_pkgs: list[str] = []
-        for cmd_name, formula in MACOS_BASE_TOOLS:
-            if shutil.which(cmd_name) is None:
-                brew_pkgs.append(formula)
-        if not bundle_libevent and not _has_system_libevent("macos", plan["arch"]):
-            brew_pkgs.append("libevent")
+        brew_pkgs = missing_macos_formulae(plan)
         if not brew_pkgs:
             print("All required macOS build tools are already installed.", flush=True)
             return

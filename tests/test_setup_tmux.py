@@ -492,8 +492,7 @@ def test_prebuilt_cache_key_independent_of_runner_image(
         git_resolver=_no_git,
         os_override="linux",
         arch_override="x86_64",
-        image_os="ubuntu24",
-        image_version="20261101.1",
+        os_abi="ubuntu-24.04",
         recipe_hash="1" * 64,
         runner_temp=tmp_path,
     )
@@ -503,8 +502,7 @@ def test_prebuilt_cache_key_independent_of_runner_image(
         git_resolver=_no_git,
         os_override="linux",
         arch_override="x86_64",
-        image_os="ubuntu26",
-        image_version="20270101.9",
+        os_abi="ubuntu-26.04",
         recipe_hash="2" * 64,
         runner_temp=tmp_path,
     )
@@ -512,7 +510,20 @@ def test_prebuilt_cache_key_independent_of_runner_image(
     assert p1["cache_key"] == ("tmux-prebuilt-v1-linux-amd64-3.8-147849ff18b62a8a")
 
 
-def test_source_cache_key_sensitivity(tmp_path: pathlib.Path) -> None:
+def test_detect_os_abi_reads_os_release(tmp_path: pathlib.Path) -> None:
+    os_release = tmp_path / "os-release"
+    os_release.write_text(
+        'NAME="Ubuntu"\nID=ubuntu\nVERSION_ID="26.04"\n',
+        encoding="utf-8",
+    )
+    assert (
+        setup_tmux.detect_os_abi("linux", os_release_path=os_release) == "ubuntu-26.04"
+    )
+
+
+def test_source_cache_key_sensitivity(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     p_a = tmp_path / "a.patch"
     p_b = tmp_path / "b.patch"
     p_a.write_text("--- a\n+++ b\n", encoding="utf-8")
@@ -529,8 +540,7 @@ def test_source_cache_key_sensitivity(tmp_path: pathlib.Path) -> None:
             "git_resolver": _no_git,
             "os_override": "linux",
             "arch_override": "x86_64",
-            "image_os": "ubuntu24",
-            "image_version": "20261101.1",
+            "os_abi": "ubuntu-24.04",
             "recipe_hash": "a" * 64,
             "runner_temp": tmp_path,
         }
@@ -542,9 +552,33 @@ def test_source_cache_key_sensitivity(tmp_path: pathlib.Path) -> None:
     assert len(base.rsplit("-", 1)[1]) == 16
     assert base == make_key()
 
-    # Changing ANY single input dimension must change the cache key.
-    assert make_key(image_os="ubuntu26") != base
-    assert make_key(image_version="20261201.1") != base
+    # Weekly GitHub runner ImageVersion rollouts must NOT bust source caches.
+    monkeypatch.setenv("ImageVersion", "20261122.9.1")
+    k_img1 = setup_tmux.resolve_install_plan(
+        version="3.5a",
+        fetcher=_no_net,
+        git_resolver=_no_git,
+        os_override="linux",
+        arch_override="x86_64",
+        os_abi="ubuntu-26.04",
+        recipe_hash="a" * 64,
+        runner_temp=tmp_path,
+    )["cache_key"]
+    monkeypatch.setenv("ImageVersion", "20261129.15.1")
+    k_img2 = setup_tmux.resolve_install_plan(
+        version="3.5a",
+        fetcher=_no_net,
+        git_resolver=_no_git,
+        os_override="linux",
+        arch_override="x86_64",
+        os_abi="ubuntu-26.04",
+        recipe_hash="a" * 64,
+        runner_temp=tmp_path,
+    )["cache_key"]
+    assert k_img1 == k_img2
+
+    # Changing ANY real ABI or build input dimension must change the cache key.
+    assert make_key(os_abi="ubuntu-26.04") != base
     assert make_key(arch_override="aarch64") != base
     assert make_key(configure_args_raw="--enable-sixel") != base
     assert make_key(patches_raw=f"{p_b}\n{p_a}") != base  # patch order matters
@@ -812,6 +846,28 @@ def test_safe_extract_tar_gz_accepts_regular_and_rejects_unsafe(
     assert os.access(dest / "bin" / "tmux", os.X_OK)
     assert not os.access(dest / "README.txt", os.X_OK)
 
+    # Tar member mtimes must be preserved so GNU autotools does not re-run
+    # autoconf/autoheader when configure appears older than configure.ac.
+    mtime_tar = tmp_path / "mtimes.tar.gz"
+    with tarfile.open(mtime_tar, mode="w:gz") as tf:
+        for name, mtime in (
+            ("configure", 1_600_000_200),
+            ("configure.ac", 1_600_000_100),
+        ):
+            info = tarfile.TarInfo(name=name)
+            info.mode = 0o644
+            info.mtime = mtime
+            payload = b"ok\n"
+            info.size = len(payload)
+            tf.addfile(info, io.BytesIO(payload))
+    mtime_dest = tmp_path / "out-mtimes"
+    setup_tmux.safe_extract_tar_gz(mtime_tar, mtime_dest)
+    assert int((mtime_dest / "configure").stat().st_mtime) == 1_600_000_200
+    assert int((mtime_dest / "configure.ac").stat().st_mtime) == 1_600_000_100
+    assert (mtime_dest / "configure").stat().st_mtime > (
+        mtime_dest / "configure.ac"
+    ).stat().st_mtime
+
     traversal = _make_tar_gz(
         tmp_path / "trav.tar.gz", [("../escape", b"bad", 0o644, "file")]
     )
@@ -869,18 +925,69 @@ def test_apt_mirror_rotation_and_retry(tmp_path: pathlib.Path) -> None:
     mirrors.write_text("mirror-a\nmirror-b\n", encoding="utf-8")
     statuses = iter([100, 0])
     rotated_inputs: list[str] = []
+    seen_cmds: list[list[str]] = []
 
     def fake_exec(cmd: list[str], *, stdin: str | None = None) -> int:
         if stdin is not None:
             rotated_inputs.append(stdin)
             mirrors.write_text(stdin, encoding="utf-8")
             return 0
+        seen_cmds.append(list(cmd))
         return next(statuses)
 
     setup_tmux.run_apt_with_retries(
         ["update"], timeout=10, mirrors=mirrors, root=True, execute=fake_exec
     )
     assert rotated_inputs == ["mirror-b\nmirror-a\n"]
+    assert seen_cmds and "DEBIAN_FRONTEND=noninteractive" in seen_cmds[0]
+    assert "NEEDRESTART_MODE=l" in seen_cmds[0]
+    assert "NEEDRESTART_SUSPEND=1" in seen_cmds[0]
+
+
+def test_missing_os_packages_skips_present_tools_and_unneeded_autotools() -> None:
+    present_tools = {"gcc", "make", "bison", "pkg-config"}
+    tarball_plan = {
+        "os": "linux",
+        "arch": "amd64",
+        "source_kind": "tarball",
+        "patches": [],
+        "bundle_libevent": True,
+    }
+    assert (
+        setup_tmux.missing_linux_packages(
+            tarball_plan,
+            which=lambda cmd: f"/usr/bin/{cmd}" if cmd in present_tools else None,
+            dpkg_installed=lambda _pkg: False,
+            pkg_config_exists=lambda pkg: pkg == "ncursesw",
+            has_libc_headers=lambda: True,
+        )
+        == []
+    )
+
+    git_plan = {**tarball_plan, "source_kind": "git", "bundle_libevent": False}
+    assert setup_tmux.missing_linux_packages(
+        git_plan,
+        which=lambda cmd: f"/usr/bin/{cmd}" if cmd in present_tools else None,
+        dpkg_installed=lambda _pkg: False,
+        pkg_config_exists=lambda pkg: pkg == "ncursesw",
+        has_libevent=lambda: False,
+        has_libc_headers=lambda: True,
+    ) == ["autoconf", "automake", "libevent-dev"]
+
+    assert (
+        setup_tmux.missing_macos_formulae(
+            tarball_plan,
+            which=lambda cmd: (
+                "/opt/homebrew/bin/pkg-config" if cmd == "pkg-config" else None
+            ),
+        )
+        == []
+    )
+    assert setup_tmux.missing_macos_formulae(
+        git_plan,
+        which=lambda _cmd: None,
+        has_libevent=lambda: False,
+    ) == ["pkg-config", "autoconf", "automake", "libevent"]
 
 
 def test_action_yml_security_and_contract() -> None:

@@ -47,7 +47,7 @@ TMUX_RELEASES_API = "https://api.github.com/repos/tmux/tmux/releases?per_page=30
 TMUX_PREVIEW_API = "https://api.github.com/repos/tmux/tmux-builds/releases/tags/preview"
 TMUX_TARBALL_BASE = "https://github.com/tmux/tmux/releases/download"
 TMUX_BUILDS_BASE = "https://github.com/tmux/tmux-builds/releases/download"
-USER_AGENT = "libtmux-setup-tmux/0.1"
+USER_AGENT = "libtmux-setup-tmux/0.1.0"
 
 APT_MIRRORS = pathlib.Path("/etc/apt/apt-mirrors.txt")
 APT_ATTEMPTS = 3

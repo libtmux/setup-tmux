@@ -1,0 +1,438 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+
+      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          install: false
+
+      - name: Ruff lint and format check
+        run: |
+          uvx ruff check --target-version py310 scripts/ tests/
+          uvx ruff format --check scripts/ tests/
+
+      - name: Run offline unit tests
+        run: uv run --with pytest pytest -v tests/test_setup_tmux.py
+
+      - name: Validate action.yml YAML and lint workflows
+        run: |
+          uv run --with pyyaml python3 -c "import yaml, pathlib; data = yaml.safe_load(pathlib.Path('action.yml').read_text()); assert data['runs']['using'] == 'composite'"
+          mise exec actionlint@1.7.12 -- actionlint .github/workflows/ci.yml
+
+  bakeoff-matrix:
+    needs: lint-and-unit
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialize timing log
+        run: |
+          printf '| Scenario | Mode | Cache hit | Elapsed (s) |\n| --- | --- | --- | ---: |\n' \
+            >"$RUNNER_TEMP/timings.md"
+
+      # --- Scenario 1: Prebuilt 3.8 (cold, then warm cache hit) ---
+      - name: Mark start (1a prebuilt 3.8 cold)
+        run: python3 -c 'import time; print(f"{time.time():.3f}")' >"$RUNNER_TEMP/t0"
+
+      - name: Scenario 1a — Prebuilt 3.8 (cold)
+        id: pre_cold
+        uses: ./
+        with:
+          version: "3.8"
+
+      - name: Verify Scenario 1a and clear prefix for warm restore
+        env:
+          OUT_MODE: ${{ steps.pre_cold.outputs.mode }}
+          OUT_VER: ${{ steps.pre_cold.outputs.version }}
+          OUT_BIN: ${{ steps.pre_cold.outputs.binary }}
+          OUT_PREFIX: ${{ steps.pre_cold.outputs.prefix }}
+          OUT_HIT: ${{ steps.pre_cold.outputs.cache-hit }}
+        run: |
+          elapsed="$(python3 -c 'import os, pathlib, time; p = pathlib.Path(os.environ["RUNNER_TEMP"]) / "t0"; print(f"{time.time() - float(p.read_text()):.2f}")')"
+          printf 'TIMING [1a prebuilt 3.8 cold]: %ss (mode=%s cache-hit=%s)\n' "$elapsed" "$OUT_MODE" "$OUT_HIT"
+          printf '| 1a. Prebuilt 3.8 (cold) | %s | %s | %s |\n' "$OUT_MODE" "$OUT_HIT" "$elapsed" >>"$RUNNER_TEMP/timings.md"
+          test "$OUT_MODE" = "prebuilt"
+          test "$OUT_VER" = "3.8"
+          test "$(tmux -V)" = "tmux 3.8"
+          test "$(command -v tmux)" = "$OUT_BIN"
+          rm -rf "$OUT_PREFIX"
+          test ! -e "$OUT_PREFIX"
+
+      - name: Mark start (1b prebuilt 3.8 warm)
+        run: python3 -c 'import time; print(f"{time.time():.3f}")' >"$RUNNER_TEMP/t0"
+
+      - name: Scenario 1b — Prebuilt 3.8 (warm cache hit)
+        id: pre_warm
+        uses: ./
+        with:
+          version: "3.8"
+
+      - name: Verify Scenario 1b
+        env:
+          OUT_MODE: ${{ steps.pre_warm.outputs.mode }}
+          OUT_VER: ${{ steps.pre_warm.outputs.version }}
+          OUT_BIN: ${{ steps.pre_warm.outputs.binary }}
+          OUT_HIT: ${{ steps.pre_warm.outputs.cache-hit }}
+        run: |
+          elapsed="$(python3 -c 'import os, pathlib, time; p = pathlib.Path(os.environ["RUNNER_TEMP"]) / "t0"; print(f"{time.time() - float(p.read_text()):.2f}")')"
+          printf 'TIMING [1b prebuilt 3.8 warm]: %ss (mode=%s cache-hit=%s)\n' "$elapsed" "$OUT_MODE" "$OUT_HIT"
+          printf '| 1b. Prebuilt 3.8 (warm) | %s | %s | %s |\n' "$OUT_MODE" "$OUT_HIT" "$elapsed" >>"$RUNNER_TEMP/timings.md"
+          test "$OUT_MODE" = "prebuilt"
+          test "$OUT_VER" = "3.8"
+          test "$OUT_HIT" = "true"
+          test "$("$OUT_BIN" -V)" = "tmux 3.8"
+
+      # --- Scenario 2: Rolling preview ---
+      - name: Mark start (2 preview)
+        run: python3 -c 'import time; print(f"{time.time():.3f}")' >"$RUNNER_TEMP/t0"
+
+      - name: Scenario 2 — Rolling preview
+        id: preview
+        uses: ./
+        with:
+          version: "preview"
+
+      - name: Verify Scenario 2
+        env:
+          OUT_MODE: ${{ steps.preview.outputs.mode }}
+          OUT_VER: ${{ steps.preview.outputs.version }}
+          OUT_BIN: ${{ steps.preview.outputs.binary }}
+          OUT_HIT: ${{ steps.preview.outputs.cache-hit }}
+        run: |
+          elapsed="$(python3 -c 'import os, pathlib, time; p = pathlib.Path(os.environ["RUNNER_TEMP"]) / "t0"; print(f"{time.time() - float(p.read_text()):.2f}")')"
+          printf 'TIMING [2 preview]: %ss (mode=%s cache-hit=%s ver=%s)\n' "$elapsed" "$OUT_MODE" "$OUT_HIT" "$OUT_VER"
+          printf '| 2. Rolling preview | %s | %s | %s |\n' "$OUT_MODE" "$OUT_HIT" "$elapsed" >>"$RUNNER_TEMP/timings.md"
+          test "$OUT_MODE" = "prebuilt"
+          out="$("$OUT_BIN" -V)"
+          case "$out" in
+            "tmux "*) ;;
+            *) echo "unexpected preview output: $out" >&2; exit 1 ;;
+          esac
+
+      # --- Scenario 3: Source 3.5a (cold + static libevent, then warm cache hit) ---
+      - name: Mark start (3a source 3.5a cold)
+        run: python3 -c 'import time; print(f"{time.time():.3f}")' >"$RUNNER_TEMP/t0"
+
+      - name: Scenario 3a — Source 3.5a (cold)
+        id: src_cold
+        uses: ./
+        with:
+          version: "3.5a"
+
+      - name: Verify Scenario 3a (static libevent) and clear prefix
+        env:
+          OUT_MODE: ${{ steps.src_cold.outputs.mode }}
+          OUT_VER: ${{ steps.src_cold.outputs.version }}
+          OUT_BIN: ${{ steps.src_cold.outputs.binary }}
+          OUT_PREFIX: ${{ steps.src_cold.outputs.prefix }}
+          OUT_HIT: ${{ steps.src_cold.outputs.cache-hit }}
+        run: |
+          elapsed="$(python3 -c 'import os, pathlib, time; p = pathlib.Path(os.environ["RUNNER_TEMP"]) / "t0"; print(f"{time.time() - float(p.read_text()):.2f}")')"
+          printf 'TIMING [3a source 3.5a cold]: %ss (mode=%s cache-hit=%s)\n' "$elapsed" "$OUT_MODE" "$OUT_HIT"
+          printf '| 3a. Source 3.5a (cold) | %s | %s | %s |\n' "$OUT_MODE" "$OUT_HIT" "$elapsed" >>"$RUNNER_TEMP/timings.md"
+          test "$OUT_MODE" = "source"
+          test "$OUT_VER" = "3.5a"
+          test "$("$OUT_BIN" -V)" = "tmux 3.5a"
+          if [ "$(uname -s)" = "Darwin" ]; then
+            deps="$(otool -L "$OUT_BIN")"
+          else
+            deps="$(ldd "$OUT_BIN")"
+          fi
+          printf '%s\n' "$deps"
+          if printf '%s\n' "$deps" | grep -qi "libevent"; then
+            echo "ERROR: expected static libevent linkage, found dynamic libevent" >&2
+            exit 1
+          fi
+          rm -rf "$OUT_PREFIX"
+          test ! -e "$OUT_PREFIX"
+
+      - name: Mark start (3b source 3.5a warm)
+        run: python3 -c 'import time; print(f"{time.time():.3f}")' >"$RUNNER_TEMP/t0"
+
+      - name: Scenario 3b — Source 3.5a (warm cache hit)
+        id: src_warm
+        uses: ./
+        with:
+          version: "3.5a"
+
+      - name: Verify Scenario 3b
+        env:
+          OUT_MODE: ${{ steps.src_warm.outputs.mode }}
+          OUT_VER: ${{ steps.src_warm.outputs.version }}
+          OUT_BIN: ${{ steps.src_warm.outputs.binary }}
+          OUT_HIT: ${{ steps.src_warm.outputs.cache-hit }}
+        run: |
+          elapsed="$(python3 -c 'import os, pathlib, time; p = pathlib.Path(os.environ["RUNNER_TEMP"]) / "t0"; print(f"{time.time() - float(p.read_text()):.2f}")')"
+          printf 'TIMING [3b source 3.5a warm]: %ss (mode=%s cache-hit=%s)\n' "$elapsed" "$OUT_MODE" "$OUT_HIT"
+          printf '| 3b. Source 3.5a (warm) | %s | %s | %s |\n' "$OUT_MODE" "$OUT_HIT" "$elapsed" >>"$RUNNER_TEMP/timings.md"
+          test "$OUT_MODE" = "source"
+          test "$OUT_VER" = "3.5a"
+          test "$OUT_HIT" = "true"
+          test "$("$OUT_BIN" -V)" = "tmux 3.5a"
+
+      # --- Scenario 4: compile + configure-args + ordered local patches on 3.8 ---
+      - name: Prepare ordered local patches for Scenario 4
+        run: |
+          mkdir -p "$RUNNER_TEMP/patches"
+          printf '%s\n' \
+            'diff --git a/tmux.c b/tmux.c' \
+            '--- a/tmux.c' \
+            '+++ b/tmux.c' \
+            '@@ -454,6 +454,6 @@ main(int argc, char **argv)' \
+            " 		case 'h':" \
+            ' 			usage(0);' \
+            " 		case 'V':" \
+            '-			printf("tmux %s\n", getversion());' \
+            '+			printf("tmux %s-step1\n", getversion());' \
+            ' 			exit(0);' \
+            " 		case 'l':" \
+            >"$RUNNER_TEMP/patches/01-step1.patch"
+          printf '%s\n' \
+            'diff --git a/tmux.c b/tmux.c' \
+            '--- a/tmux.c' \
+            '+++ b/tmux.c' \
+            '@@ -454,6 +454,6 @@ main(int argc, char **argv)' \
+            " 		case 'h':" \
+            ' 			usage(0);' \
+            " 		case 'V':" \
+            '-			printf("tmux %s-step1\n", getversion());' \
+            '+			printf("tmux %s-step1-step2\n", getversion());' \
+            ' 			exit(0);' \
+            " 		case 'l':" \
+            >"$RUNNER_TEMP/patches/02-step2.patch"
+          python3 -c 'import time; print(f"{time.time():.3f}")' >"$RUNNER_TEMP/t0"
+
+      - name: Scenario 4 — Compiled + patched 3.8
+        id: patched
+        uses: ./
+        with:
+          version: "3.8"
+          compile: "true"
+          configure-args: "--disable-utf8proc"
+          patches: |
+            ${{ runner.temp }}/patches/01-step1.patch
+            ${{ runner.temp }}/patches/02-step2.patch
+
+      - name: Verify Scenario 4
+        env:
+          OUT_MODE: ${{ steps.patched.outputs.mode }}
+          OUT_VER: ${{ steps.patched.outputs.version }}
+          OUT_BIN: ${{ steps.patched.outputs.binary }}
+          OUT_HIT: ${{ steps.patched.outputs.cache-hit }}
+        run: |
+          elapsed="$(python3 -c 'import os, pathlib, time; p = pathlib.Path(os.environ["RUNNER_TEMP"]) / "t0"; print(f"{time.time() - float(p.read_text()):.2f}")')"
+          printf 'TIMING [4 compile+patches 3.8]: %ss (mode=%s cache-hit=%s ver=%s)\n' "$elapsed" "$OUT_MODE" "$OUT_HIT" "$OUT_VER"
+          printf '| 4. Compile + patches 3.8 | %s | %s | %s |\n' "$OUT_MODE" "$OUT_HIT" "$elapsed" >>"$RUNNER_TEMP/timings.md"
+          test "$OUT_MODE" = "source"
+          test "$OUT_VER" = "3.8-step1-step2"
+          test "$("$OUT_BIN" -V)" = "tmux 3.8-step1-step2"
+
+      # --- Scenario 5: Git commit rev:... ---
+      - name: Mark start (5 git commit)
+        run: python3 -c 'import time; print(f"{time.time():.3f}")' >"$RUNNER_TEMP/t0"
+
+      - name: Scenario 5 — Git commit build
+        id: git_rev
+        uses: ./
+        with:
+          version: "rev:ce276a1d26271725d8164967cccba4ed11fe2bec"
+
+      - name: Verify Scenario 5
+        env:
+          OUT_MODE: ${{ steps.git_rev.outputs.mode }}
+          OUT_SRC: ${{ steps.git_rev.outputs.source }}
+          OUT_VER: ${{ steps.git_rev.outputs.version }}
+          OUT_BIN: ${{ steps.git_rev.outputs.binary }}
+          OUT_HIT: ${{ steps.git_rev.outputs.cache-hit }}
+        run: |
+          elapsed="$(python3 -c 'import os, pathlib, time; p = pathlib.Path(os.environ["RUNNER_TEMP"]) / "t0"; print(f"{time.time() - float(p.read_text()):.2f}")')"
+          printf 'TIMING [5 git rev]: %ss (mode=%s cache-hit=%s ver=%s)\n' "$elapsed" "$OUT_MODE" "$OUT_HIT" "$OUT_VER"
+          printf '| 5. Git rev commit | %s | %s | %s |\n' "$OUT_MODE" "$OUT_HIT" "$elapsed" >>"$RUNNER_TEMP/timings.md"
+          test "$OUT_MODE" = "source"
+          test "$OUT_SRC" = "ce276a1d26271725d8164967cccba4ed11fe2bec"
+          out="$("$OUT_BIN" -V)"
+          case "$out" in
+            "tmux "*) ;;
+            *) echo "unexpected git build output: $out" >&2; exit 1 ;;
+          esac
+
+      # --- Scenario 6: version-file (.tmux-version with comment) ---
+      - name: Prepare .tmux-version for Scenario 6
+        run: |
+          mkdir -p "$RUNNER_TEMP/vf"
+          printf '# Project tmux pin\n3.8 # inline comment\n' >"$RUNNER_TEMP/vf/.tmux-version"
+          python3 -c 'import time; print(f"{time.time():.3f}")' >"$RUNNER_TEMP/t0"
+
+      - name: Scenario 6 — version-file (.tmux-version)
+        id: vf
+        uses: ./
+        with:
+          version-file: ${{ runner.temp }}/vf/.tmux-version
+
+      - name: Verify Scenario 6
+        env:
+          OUT_MODE: ${{ steps.vf.outputs.mode }}
+          OUT_VER: ${{ steps.vf.outputs.version }}
+          OUT_BIN: ${{ steps.vf.outputs.binary }}
+          OUT_HIT: ${{ steps.vf.outputs.cache-hit }}
+        run: |
+          elapsed="$(python3 -c 'import os, pathlib, time; p = pathlib.Path(os.environ["RUNNER_TEMP"]) / "t0"; print(f"{time.time() - float(p.read_text()):.2f}")')"
+          printf 'TIMING [6 version-file 3.8]: %ss (mode=%s cache-hit=%s)\n' "$elapsed" "$OUT_MODE" "$OUT_HIT"
+          printf '| 6. version-file (.tmux-version) | %s | %s | %s |\n' "$OUT_MODE" "$OUT_HIT" "$elapsed" >>"$RUNNER_TEMP/timings.md"
+          test "$OUT_MODE" = "prebuilt"
+          test "$OUT_VER" = "3.8"
+          test "$("$OUT_BIN" -V)" = "tmux 3.8"
+
+      # --- Scenario 7: Multi-version per job with add-to-path: false ---
+      - name: Snapshot PATH before Scenario 7
+        run: |
+          printf '%s' "$PATH" >"$RUNNER_TEMP/path-before.txt"
+          python3 -c 'import time; print(f"{time.time():.3f}")' >"$RUNNER_TEMP/t0"
+
+      - name: Scenario 7a — 3.7c (add-to-path false)
+        id: multi_37c
+        uses: ./
+        with:
+          version: "3.7c"
+          add-to-path: "false"
+
+      - name: Scenario 7b — 3.8 (add-to-path false)
+        id: multi_38
+        uses: ./
+        with:
+          version: "3.8"
+          add-to-path: "false"
+
+      - name: Verify Scenario 7
+        env:
+          BIN_37C: ${{ steps.multi_37c.outputs.binary }}
+          BIN_38: ${{ steps.multi_38.outputs.binary }}
+        run: |
+          elapsed="$(python3 -c 'import os, pathlib, time; p = pathlib.Path(os.environ["RUNNER_TEMP"]) / "t0"; print(f"{time.time() - float(p.read_text()):.2f}")')"
+          printf 'TIMING [7 multi-version add-to-path=false]: %ss\n' "$elapsed"
+          printf '| 7. Multi-version (3.7c + 3.8) | prebuilt | mixed | %s |\n' "$elapsed" >>"$RUNNER_TEMP/timings.md"
+          test "$BIN_37C" != "$BIN_38"
+          test "$("$BIN_37C" -V)" = "tmux 3.7c"
+          test "$("$BIN_38" -V)" = "tmux 3.8"
+          test "$PATH" = "$(cat "$RUNNER_TEMP/path-before.txt")"
+
+      # --- Scenario 8: Zero jdx/mise-action collision ---
+      - name: Mark start (8 mise coexistence) and assert no MISE_* leak before mise-action
+        run: |
+          python3 -c 'import time; print(f"{time.time():.3f}")' >"$RUNNER_TEMP/t0"
+          if env | grep -q '^MISE_'; then
+            echo "ERROR: unexpected MISE_* variable leaked before jdx/mise-action" >&2
+            env | grep '^MISE_' >&2
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/mise-collision"
+          printf '[tools]\nactionlint = "1.7.12"\n' >"$RUNNER_TEMP/mise-collision/mise.toml"
+
+      - name: Scenario 8a — setup-tmux before jdx/mise-action
+        uses: ./
+        with:
+          version: "3.8"
+
+      - name: Scenario 8b — Run jdx/mise-action in test project
+        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          working_directory: ${{ runner.temp }}/mise-collision
+          mise_dir: ${{ runner.temp }}/mise-data
+
+      - name: Generate mise.lock and snapshot mise state before second setup-tmux
+        run: |
+          cd "$RUNNER_TEMP/mise-collision"
+          mise trust "$RUNNER_TEMP/mise-collision/mise.toml"
+          mise lock
+          test -s mise.lock
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, subprocess
+          root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "mise-collision"
+          ver = subprocess.run(
+              ["mise", "exec", "--", "actionlint", "-version"],
+              cwd=root, check=True, capture_output=True, text=True
+          ).stdout.strip()
+          snap = {
+              "MISE_DATA_DIR": os.environ.get("MISE_DATA_DIR", ""),
+              "mise_env": {k: v for k, v in sorted(os.environ.items()) if k.startswith("MISE_")},
+              "mise_toml_sha256": hashlib.sha256((root / "mise.toml").read_bytes()).hexdigest(),
+              "mise_lock_sha256": hashlib.sha256((root / "mise.lock").read_bytes()).hexdigest(),
+              "actionlint_version": ver,
+          }
+          assert snap["MISE_DATA_DIR"], "MISE_DATA_DIR must be set by jdx/mise-action"
+          assert "1.7.12" in ver, f"unexpected actionlint version: {ver}"
+          (pathlib.Path(os.environ["RUNNER_TEMP"]) / "mise-snapshot.json").write_text(
+              json.dumps(snap, indent=2)
+          )
+          PY
+
+      - name: Scenario 8c — setup-tmux after jdx/mise-action
+        id: mise_after
+        uses: ./
+        with:
+          version: "3.7c"
+
+      - name: Verify Scenario 8 (MISE_DATA_DIR, mise.toml, mise.lock, mise exec intact)
+        env:
+          OUT_BIN: ${{ steps.mise_after.outputs.binary }}
+        run: |
+          elapsed="$(python3 -c 'import os, pathlib, time; p = pathlib.Path(os.environ["RUNNER_TEMP"]) / "t0"; print(f"{time.time() - float(p.read_text()):.2f}")')"
+          printf 'TIMING [8 mise coexistence]: %ss\n' "$elapsed"
+          printf '| 8. jdx/mise-action coexistence | prebuilt | mixed | %s |\n' "$elapsed" >>"$RUNNER_TEMP/timings.md"
+          test "$("$OUT_BIN" -V)" = "tmux 3.7c"
+          test "$(tmux -V)" = "tmux 3.7c"
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, subprocess
+          tmp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          root = tmp / "mise-collision"
+          before = json.loads((tmp / "mise-snapshot.json").read_text())
+          subprocess.run(["mise", "install", "--locked"], cwd=root, check=True)
+          after_ver = subprocess.run(
+              ["mise", "exec", "--", "actionlint", "-version"],
+              cwd=root, check=True, capture_output=True, text=True
+          ).stdout.strip()
+          after = {
+              "MISE_DATA_DIR": os.environ.get("MISE_DATA_DIR", ""),
+              "mise_env": {k: v for k, v in sorted(os.environ.items()) if k.startswith("MISE_")},
+              "mise_toml_sha256": hashlib.sha256((root / "mise.toml").read_bytes()).hexdigest(),
+              "mise_lock_sha256": hashlib.sha256((root / "mise.lock").read_bytes()).hexdigest(),
+              "actionlint_version": after_ver,
+          }
+          assert after == before, f"mise state mutated!\nbefore={before}\nafter={after}"
+          print("Verified zero collision with jdx/mise-action:", after["MISE_DATA_DIR"])
+          PY
+
+      - name: Publish bakeoff timing summary
+        if: always()
+        env:
+          MATRIX_OS: ${{ matrix.os }}
+        run: |
+          if [ -f "$RUNNER_TEMP/timings.md" ]; then
+            printf '### Option D1 (setup-tmux) Bakeoff Timings (%s)\n\n' "$MATRIX_OS" >>"$GITHUB_STEP_SUMMARY"
+            cat "$RUNNER_TEMP/timings.md" >>"$GITHUB_STEP_SUMMARY"
+            cat "$RUNNER_TEMP/timings.md"
+          fi

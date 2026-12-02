@@ -493,7 +493,7 @@ def test_prebuilt_cache_key_independent_of_runner_image(
         os_override="linux",
         arch_override="x86_64",
         os_abi="ubuntu-24.04",
-        recipe_hash="1" * 64,
+        recipe_version="1",
         runner_temp=tmp_path,
     )
     p2 = setup_tmux.resolve_install_plan(
@@ -503,11 +503,34 @@ def test_prebuilt_cache_key_independent_of_runner_image(
         os_override="linux",
         arch_override="x86_64",
         os_abi="ubuntu-26.04",
-        recipe_hash="2" * 64,
+        recipe_version="2",
         runner_temp=tmp_path,
     )
     assert p1["cache_key"] == p2["cache_key"]
     assert p1["cache_key"] == ("tmux-prebuilt-v1-linux-amd64-3.8-147849ff18b62a8a")
+
+    # Custom prefixes get a distinct -p<sha8> suffix so actions/cache paths match.
+    p_custom_a = setup_tmux.resolve_install_plan(
+        version="3.8",
+        prefix=str(tmp_path / "custom-a"),
+        fetcher=_no_net,
+        git_resolver=_no_git,
+        os_override="linux",
+        arch_override="x86_64",
+        runner_temp=tmp_path,
+    )
+    p_custom_b = setup_tmux.resolve_install_plan(
+        version="3.8",
+        prefix=str(tmp_path / "custom-b"),
+        fetcher=_no_net,
+        git_resolver=_no_git,
+        os_override="linux",
+        arch_override="x86_64",
+        runner_temp=tmp_path,
+    )
+    assert p_custom_a["cache_key"].startswith(p1["cache_key"] + "-p")
+    assert len(p_custom_a["cache_key"].rsplit("-p", 1)[1]) == 8
+    assert p_custom_a["cache_key"] != p_custom_b["cache_key"]
 
 
 def test_detect_os_abi_reads_os_release(tmp_path: pathlib.Path) -> None:
@@ -541,14 +564,14 @@ def test_source_cache_key_sensitivity(
             "os_override": "linux",
             "arch_override": "x86_64",
             "os_abi": "ubuntu-24.04",
-            "recipe_hash": "a" * 64,
+            "recipe_version": "1",
             "runner_temp": tmp_path,
         }
         kwargs.update(overrides)
         return setup_tmux.resolve_install_plan(**kwargs)["cache_key"]
 
     base = make_key()
-    assert base.startswith("tmux-source-v1-linux-amd64-3.5a-")
+    assert base.startswith("tmux-source-v1-linux-amd64-ubuntu-24.04-3.5a-")
     assert len(base.rsplit("-", 1)[1]) == 16
     assert base == make_key()
 
@@ -561,7 +584,7 @@ def test_source_cache_key_sensitivity(
         os_override="linux",
         arch_override="x86_64",
         os_abi="ubuntu-26.04",
-        recipe_hash="a" * 64,
+        recipe_version="1",
         runner_temp=tmp_path,
     )["cache_key"]
     monkeypatch.setenv("ImageVersion", "20261129.15.1")
@@ -572,7 +595,7 @@ def test_source_cache_key_sensitivity(
         os_override="linux",
         arch_override="x86_64",
         os_abi="ubuntu-26.04",
-        recipe_hash="a" * 64,
+        recipe_version="1",
         runner_temp=tmp_path,
     )["cache_key"]
     assert k_img1 == k_img2
@@ -583,8 +606,17 @@ def test_source_cache_key_sensitivity(
     assert make_key(configure_args_raw="--enable-sixel") != base
     assert make_key(patches_raw=f"{p_b}\n{p_a}") != base  # patch order matters
     assert make_key(bundle_libevent="false") != base
-    assert make_key(recipe_hash="b" * 64) != base
+    assert make_key(recipe_version="2") != base
     assert make_key(version="3.4") != base
+    assert make_key(prefix=str(tmp_path / "alt-prefix")).startswith(base + "-p")
+
+    # Changing bundled libevent SHA-256 invalidates bundled builds but not system-libevent builds.
+    alt_manifest = json.loads(json.dumps(setup_tmux.load_manifest()))
+    alt_manifest["libevent"]["sha256"] = "f" * 64
+    assert make_key(manifest=alt_manifest) != base
+    assert make_key(bundle_libevent="false", manifest=alt_manifest) == make_key(
+        bundle_libevent="false"
+    )
 
 
 # ---------------------------------------------------------------------------

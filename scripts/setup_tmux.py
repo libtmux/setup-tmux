@@ -91,7 +91,7 @@ _TOML_SECTION_RE = re.compile(r"^\[([^\[\]]+)\]\s*$")
 _TOML_ASSIGN_RE = re.compile(r'^("[^"]+"|\'[^\']+\'|[A-Za-z0-9_.:/-]+)\s*=\s*(.+)$')
 
 MANIFEST_PATH = pathlib.Path(__file__).resolve().parent.parent / "releases.json"
-SCRIPT_PATH = pathlib.Path(__file__).resolve()
+BUILD_RECIPE_VERSION = "1"
 
 
 class SetupTmuxError(RuntimeError):
@@ -850,28 +850,40 @@ def build_cache_key(
     configure_args: Sequence[str],
     patch_hashes: Sequence[str],
     bundle_libevent: bool,
-    recipe_hash: str,
+    recipe_version: str,
+    libevent_sha256: str | None = None,
+    custom_prefix: str | None = None,
 ) -> str:
     """Compute the two-tier immutable cache key."""
     if mode == "prebuilt":
-        return (
+        base_key = (
             f"tmux-prebuilt-v1-{os_name}-{cache_arch}-"
             f"{slugify(version_or_slug)}-{source[:16]}"
         )
-    payload = {
-        "source": source,
-        "os_abi": os_abi,
-        "arch": cache_arch,
-        "configure_args": list(configure_args),
-        "patch_hashes": list(patch_hashes),
-        "bundle_libevent": bundle_libevent,
-        "recipe_hash": recipe_hash,
-    }
-    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    digest16 = hashlib.sha256(encoded).hexdigest()[:16]
-    return (
-        f"tmux-source-v1-{os_name}-{cache_arch}-{slugify(version_or_slug)}-{digest16}"
-    )
+    else:
+        payload = {
+            "source": source,
+            "os_abi": os_abi,
+            "arch": cache_arch,
+            "configure_args": list(configure_args),
+            "patch_hashes": list(patch_hashes),
+            "bundle_libevent": bundle_libevent,
+            "libevent_sha256": libevent_sha256 if bundle_libevent else None,
+            "recipe_version": recipe_version,
+        }
+        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode(
+            "utf-8"
+        )
+        digest16 = hashlib.sha256(encoded).hexdigest()[:16]
+        base_key = (
+            f"tmux-source-v1-{os_name}-{cache_arch}-"
+            f"{slugify(os_abi)}-{slugify(version_or_slug)}-{digest16}"
+        )
+
+    if custom_prefix:
+        prefix_hash = hashlib.sha256(custom_prefix.encode("utf-8")).hexdigest()[:8]
+        return f"{base_key}-p{prefix_hash}"
+    return base_key
 
 
 def resolve_install_plan(
@@ -892,7 +904,7 @@ def resolve_install_plan(
     os_override: str | None = None,
     arch_override: str | None = None,
     os_abi: str | None = None,
-    recipe_hash: str | None = None,
+    recipe_version: str | None = None,
     runner_temp: pathlib.Path | None = None,
     base_dir: pathlib.Path | None = None,
 ) -> dict[str, Any]:
@@ -1081,10 +1093,24 @@ def resolve_install_plan(
 
     should_bundle_libevent = mode == "source" and bundle_mode in ("auto", "true")
     eff_os_abi = os_abi if os_abi is not None else detect_os_abi(os_name)
-    eff_recipe_hash = (
-        recipe_hash if recipe_hash is not None else sha256_file(SCRIPT_PATH)
+    eff_recipe_version = (
+        recipe_version if recipe_version is not None else BUILD_RECIPE_VERSION
     )
     patch_hashes = [p["sha256"] for p in patches]
+    libevent_sha256 = (
+        str(manifest_data["libevent"]["sha256"]) if should_bundle_libevent else None
+    )
+
+    temp_root = (
+        runner_temp
+        if runner_temp is not None
+        else pathlib.Path(
+            os.environ.get("RUNNER_TEMP") or tempfile.gettempdir()
+        ).resolve()
+    )
+    custom_prefix_str = (
+        str(pathlib.Path(prefix_clean).expanduser().resolve()) if prefix_clean else None
+    )
 
     cache_key = build_cache_key(
         mode=mode,
@@ -1096,18 +1122,13 @@ def resolve_install_plan(
         configure_args=configure_args,
         patch_hashes=patch_hashes,
         bundle_libevent=should_bundle_libevent,
-        recipe_hash=eff_recipe_hash,
+        recipe_version=eff_recipe_version,
+        libevent_sha256=libevent_sha256,
+        custom_prefix=custom_prefix_str,
     )
 
-    temp_root = (
-        runner_temp
-        if runner_temp is not None
-        else pathlib.Path(
-            os.environ.get("RUNNER_TEMP") or tempfile.gettempdir()
-        ).resolve()
-    )
-    if prefix_clean:
-        resolved_prefix = pathlib.Path(prefix_clean).expanduser().resolve()
+    if custom_prefix_str is not None:
+        resolved_prefix = pathlib.Path(custom_prefix_str)
     else:
         resolved_prefix = temp_root / "setup-tmux" / cache_key
 

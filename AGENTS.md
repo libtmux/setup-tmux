@@ -46,7 +46,8 @@ was asked for.
 - **Two-tier immutable cache keys.** Keep prebuilt keys independent of runner
   OS version; key source builds on source digest, OS ABI (not volatile
   `ImageVersion`), architecture, configure arguments, ordered patch digests,
-  `bundle-libevent`, and script digest.
+  `bundle-libevent` (and bundled `libevent` digest), and
+  `BUILD_RECIPE_VERSION`. Append `-p<sha8>` when a custom `prefix` is set.
 
 ## Local checks
 

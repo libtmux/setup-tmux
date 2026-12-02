@@ -97,10 +97,13 @@ Validated installations are cached immediately after install via
   `tmux-prebuilt-v1-<os>-<arch>-<version>-<archive-sha256[:16]>` (independent
   of runner OS version).
 - **Source key**:
-  `tmux-source-v1-<os>-<arch>-<ref-slug>-<hash16(...)>` incorporating source
-  digest, OS ABI (`ubuntu-24.04`, `ubuntu-26.04`, `macos-15`, independent of
-  weekly `ImageVersion` patch rollouts), architecture, `configure-args`,
-  ordered patch digests, `bundle-libevent`, and build script digest.
+  `tmux-source-v1-<os>-<arch>-<os-abi>-<ref-slug>-<hash16(...)>` incorporating
+  source digest, OS ABI (`ubuntu-24.04`, `ubuntu-26.04`, `macos-15`,
+  independent of weekly `ImageVersion` patch rollouts), architecture,
+  `configure-args`, ordered patch digests, `bundle-libevent` (+ bundled
+  `libevent` digest), and `BUILD_RECIPE_VERSION`.
+- When a custom `prefix` is supplied, `-p<sha8>` is appended so
+  `actions/cache` never restores an archive recorded for a different path.
 
 Restored caches are verified against `build.json`, binary SHA-256, `tmux -V`,
 and an isolated daemon smoke probe. Valid hits skip OS dependency installation

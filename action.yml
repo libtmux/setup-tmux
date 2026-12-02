@@ -1,0 +1,175 @@
+name: Setup tmux
+description: Install and cache tmux on Linux and macOS (amd64 and arm64) from verified prebuilt archives, source tarballs, or git refs.
+author: libtmux
+
+branding:
+  icon: terminal
+  color: red
+
+inputs:
+  version:
+    description: >-
+      tmux version to install: a release (such as 3.8 or 3.5a), latest, rolling
+      preview, or a git ref (rev:<sha>, tag:<tag>, branch:<name>, ref:<ref>).
+      Defaults to latest when version-file is unset.
+    required: false
+    default: ""
+  version-file:
+    description: >-
+      Path to a .tmux-version, .tool-versions, or mise.toml file specifying the
+      tmux version.
+    required: false
+    default: ""
+  prefix:
+    description: >-
+      Directory to install tmux under (<prefix>/bin/tmux). Defaults to a
+      cache-key-scoped directory inside RUNNER_TEMP.
+    required: false
+    default: ""
+  add-to-path:
+    description: >-
+      Prepend <prefix>/bin to GITHUB_PATH for later steps in the job.
+    required: false
+    default: "true"
+  compile:
+    description: >-
+      Force a source build even when a prebuilt release binary is available.
+    required: false
+    default: "false"
+  configure-args:
+    description: >-
+      Extra ./configure arguments (shell-split; install-directory flags such as
+      --prefix are refused). Forces a source build.
+    required: false
+    default: ""
+  patches:
+    description: >-
+      Newline-separated ordered local patch file paths applied before
+      ./configure. Forces a source build. Remote URLs are refused.
+    required: false
+    default: ""
+  repo:
+    description: Git repository URL for git ref builds.
+    required: false
+    default: "https://github.com/tmux/tmux.git"
+  bundle-libevent:
+    description: >-
+      Whether to build and statically link libevent 2.1.12 on source builds:
+      auto (static on source builds), true (force source + static), or false
+      (system libevent).
+    required: false
+    default: "auto"
+  cache:
+    description: Restore and save validated tmux installations with actions/cache.
+    required: false
+    default: "true"
+  install-dependencies:
+    description: >-
+      Install missing OS build dependencies (apt-get on Linux, Homebrew on
+      macOS) when a source build is needed and no valid cache was restored.
+    required: false
+    default: "true"
+  skip-smoke-test:
+    description: Skip the isolated tmux daemon smoke probe after tmux -V.
+    required: false
+    default: "false"
+  github-token:
+    description: >-
+      GitHub token for GitHub Releases API lookups (latest, preview, 3.9+).
+      Kept process-local and never written to GITHUB_ENV.
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  version:
+    description: Version reported by `tmux -V` (without the `tmux ` prefix).
+    value: ${{ steps.validate.outputs.valid == 'true' && steps.validate.outputs.version || steps.install.outputs.version }}
+  binary:
+    description: Absolute path to the installed tmux executable.
+    value: ${{ steps.validate.outputs.valid == 'true' && steps.validate.outputs.binary || steps.install.outputs.binary }}
+  prefix:
+    description: Absolute path to the install prefix directory.
+    value: ${{ steps.plan.outputs.prefix }}
+  mode:
+    description: Install mode used (`prebuilt` or `source`).
+    value: ${{ steps.plan.outputs.mode }}
+  source:
+    description: >-
+      Archive SHA-256 for releases/previews, or resolved 40-hex commit SHA for
+      git builds.
+    value: ${{ steps.plan.outputs.source }}
+  cache-key:
+    description: Immutable cache key for this installation.
+    value: ${{ steps.plan.outputs.cache-key }}
+  cache-hit:
+    description: >-
+      Whether a validated cached installation was restored (`true` or `false`).
+    value: ${{ steps.validate.outputs.valid == 'true' && steps.validate.outputs.cache-hit || steps.install.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - name: Plan tmux installation
+      id: plan
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_VERSION_FILE: ${{ inputs.version-file }}
+        INPUT_PREFIX: ${{ inputs.prefix }}
+        INPUT_ADD_TO_PATH: ${{ inputs.add-to-path }}
+        INPUT_COMPILE: ${{ inputs.compile }}
+        INPUT_CONFIGURE_ARGS: ${{ inputs.configure-args }}
+        INPUT_PATCHES: ${{ inputs.patches }}
+        INPUT_REPO: ${{ inputs.repo }}
+        INPUT_BUNDLE_LIBEVENT: ${{ inputs.bundle-libevent }}
+        INPUT_CACHE: ${{ inputs.cache }}
+        INPUT_INSTALL_DEPENDENCIES: ${{ inputs.install-dependencies }}
+        INPUT_SKIP_SMOKE_TEST: ${{ inputs.skip-smoke-test }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: python3 "$ACTION_PATH/scripts/setup_tmux.py" plan
+
+    - name: Restore tmux cache
+      id: cache-restore
+      if: steps.plan.outputs.cache == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.plan.outputs.prefix }}
+        key: ${{ steps.plan.outputs.cache-key }}
+
+    - name: Validate cached tmux
+      id: validate
+      if: steps.plan.outputs.cache == 'true'
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        PLAN_FILE: ${{ steps.plan.outputs.plan-file }}
+        INPUT_ADD_TO_PATH: ${{ inputs.add-to-path }}
+        CACHE_RESTORE_HIT: ${{ steps.cache-restore.outputs.cache-hit }}
+      run: python3 "$ACTION_PATH/scripts/setup_tmux.py" validate
+
+    - name: Install tmux build dependencies
+      id: install-deps
+      if: steps.validate.outputs.valid != 'true' && steps.plan.outputs.needs-deps == 'true'
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        PLAN_FILE: ${{ steps.plan.outputs.plan-file }}
+      run: python3 "$ACTION_PATH/scripts/setup_tmux.py" install-deps
+
+    - name: Install tmux
+      id: install
+      if: steps.validate.outputs.valid != 'true'
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        PLAN_FILE: ${{ steps.plan.outputs.plan-file }}
+        INPUT_ADD_TO_PATH: ${{ inputs.add-to-path }}
+      run: python3 "$ACTION_PATH/scripts/setup_tmux.py" install
+
+    - name: Save tmux cache
+      if: steps.plan.outputs.cache == 'true' && steps.validate.outputs.valid != 'true' && steps.cache-restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.plan.outputs.prefix }}
+        key: ${{ steps.plan.outputs.cache-key }}

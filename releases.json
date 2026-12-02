@@ -1,0 +1,126 @@
+{
+  "schema_version": 1,
+  "libevent": {
+    "version": "2.1.12",
+    "url": "https://github.com/libevent/libevent/releases/download/release-2.1.12-stable/libevent-2.1.12-stable.tar.gz",
+    "sha256": "92e6de1be9ec176428fd2367677e61ceffc2ee1cb119035037a27d346b0403bb"
+  },
+  "releases": [
+    {
+      "version": "3.8",
+      "created_at": "2026-09-09T12:55:58Z",
+      "tarball_sha256": "e79c699c7e949dccd0a4a125e17b8d1261e311b16979dbc8eb34542f3966d82e",
+      "prebuilt": {
+        "linux-x86_64": "147849ff18b62a8aa3d5d8f75dd07c3f9fdfad529f932236afdec838fc1d15e1",
+        "linux-arm64": "f399311b1159705e69839eaf4f6f68c8b8540dc3a8538b87c30dedb9c3c7fc23",
+        "macos-x86_64": "e7b92e51d9e9610ce80d1c477da1e6ff6a6398ea6b6b4d4ff7b19cf60f594555",
+        "macos-arm64": "ec926bbf28ddf55d0dc7c9791d43e03e251ddab392d763f7fbb38d4b8408d051"
+      }
+    },
+    {
+      "version": "3.7c",
+      "created_at": "2026-08-17T12:53:48Z",
+      "tarball_sha256": "7c60cae9a0e25288e2e24750aafc9e8800fc7fd4555e447e1b29ee4201cfb3bf",
+      "prebuilt": {
+        "linux-x86_64": "cc56bd1cc873eb6089c615f0496b072385bda8a6d944069f38564a5d49c128aa",
+        "linux-arm64": "29dcb978da2a4b0cf6790f9e004865dac239a3ba03bbf776dddacce23d03831b",
+        "macos-x86_64": "1c21f9ade964e4a539be05ffe3a4e95854ab76a0a9c4c05d0ffbe7fc6c4d783f",
+        "macos-arm64": "0a763dd0380aa980d239509654da1bc7455843706a3c050f6709c8cd2e13d12d"
+      }
+    },
+    {
+      "version": "3.7b",
+      "created_at": "2026-07-01T18:58:22Z",
+      "tarball_sha256": "87f2e99e3b685973f2ca002ffd6ed7e51a5744f7009daae5a15670b6d532db96",
+      "prebuilt": {
+        "linux-x86_64": "f85e6c1c412750a774eb3f370f33bad05fc726fb8b6a0b174ad6f0b6d954df58",
+        "linux-arm64": "b2955782695283fbc3682a2f77d65616f53b986ee3cf3d80618d3b1cb95b91a6",
+        "macos-x86_64": "ea90f0d8e8998cf5a3a5921e985685844a13a7c3b5779f36870bd98b7f147fe6",
+        "macos-arm64": "ee66dbcd49613eb41dc6b2f3abc5cd39d9135d67b7dfef1fdb180a3dbdc01f1e"
+      }
+    },
+    {
+      "version": "3.7a",
+      "created_at": "2026-07-01T06:23:26Z",
+      "tarball_sha256": "8ee44ce951182845fd57ad12dd6f27fb677b1afb900e2e84df4798112ed0dbf0",
+      "prebuilt": {
+        "linux-x86_64": "2fd95cf8d76acbb9353be5b388814767802f61a46620b6adc39e9292c60a6efb",
+        "linux-arm64": "d7e550d509a08b1b2f06909c51259e1d801172751d250d2036625a08f2e1e271",
+        "macos-x86_64": "791a9d856a9d9160586dd23c4ddcd2bb39d3b313f0df60be22aba7d456322579",
+        "macos-arm64": "6b5b24f3b4e766480e7c29182e5d825d79bb14852a18f07875563153f06b3f54"
+      }
+    },
+    {
+      "version": "3.7",
+      "created_at": "2026-06-26T18:01:19Z",
+      "tarball_sha256": "2344f191501b8a73eb71dd6c5fd5dcf8c765f5066f34ab46f04b3013dc7bc1a5"
+    },
+    {
+      "version": "3.6b",
+      "created_at": "2026-05-20T11:23:30Z",
+      "tarball_sha256": "390759d25fdba016887ec982b808927e637070fd7d03a8021f8ef3102b9ae3c7",
+      "prebuilt": {
+        "linux-x86_64": "002a6f4fd52212600fa0d72d865dcf328e5b8b6e83c179788144d8587b75677a",
+        "linux-arm64": "fd4a2206c5e468dd2ee4e9a65f2d40e0762551965d7fdbe849c494ab14f513e9",
+        "macos-x86_64": "073f6e2c2baa7eb5d643563600ee6052ca8619f3ec5a0cfdf99c56397fb72c94",
+        "macos-arm64": "88323402bd28d21103239caf009b130086ebf334807de485d4a1e1c7188ee810"
+      }
+    },
+    {
+      "version": "3.6a",
+      "created_at": "2025-12-05T05:50:50Z",
+      "tarball_sha256": "b6d8d9c76585db8ef5fa00d4931902fa4b8cbe8166f528f44fc403961a3f3759",
+      "prebuilt": {
+        "linux-x86_64": "c0a772a5e6ca8f129b0111d10029a52e02bcbc8352d5a8c0d3de8466a1e59c2e",
+        "linux-arm64": "bb5afd9d646df54a7d7c66e198aa22c7d293c7453534f1670f7c540534db8b5e",
+        "macos-x86_64": "b9b12eaeba43acf5671acf3857d947525440b544185a8db34ea557199a090251",
+        "macos-arm64": "12b5b9f8696e1286897d946649c0a80d0169dd76e018d34476a1fbd34de89a0f"
+      }
+    },
+    {
+      "version": "3.6",
+      "created_at": "2025-11-26T08:42:57Z",
+      "tarball_sha256": "136db80cfbfba617a103401f52874e7c64927986b65b1b700350b6058ad69607"
+    },
+    {
+      "version": "3.5a",
+      "created_at": "2024-10-05T06:30:51Z",
+      "tarball_sha256": "16216bd0877170dfcc64157085ba9013610b12b082548c7c9542cc0103198951"
+    },
+    {
+      "version": "3.5",
+      "created_at": "2024-09-27T08:22:02Z",
+      "tarball_sha256": "2fe01942e7e7d93f524a22f2c883822c06bc258a4d61dba4b407353d7081950f"
+    },
+    {
+      "version": "3.4",
+      "created_at": "2024-02-13T10:22:31Z",
+      "tarball_sha256": "551ab8dea0bf505c0ad6b7bb35ef567cdde0ccb84357df142c254f35a23e19aa"
+    },
+    {
+      "version": "3.3a",
+      "created_at": "2022-06-09T11:37:28Z",
+      "tarball_sha256": "e4fd347843bd0772c4f48d6dde625b0b109b7a380ff15db21e97c11a4dcdf93f"
+    },
+    {
+      "version": "3.3",
+      "created_at": "2022-06-01T07:34:28Z",
+      "tarball_sha256": "b2382ac391f6a1c5b93293016cdc9488337d9a04b9d611ae05eac164740351dc"
+    },
+    {
+      "version": "3.2a",
+      "created_at": "2021-06-10T08:34:22Z",
+      "tarball_sha256": "551553a4f82beaa8dadc9256800bcc284d7c000081e47aa6ecbb6ff36eacd05f"
+    },
+    {
+      "version": "3.1c",
+      "created_at": "2020-10-30T12:16:36Z",
+      "tarball_sha256": "918f7220447bef33a1902d4faff05317afd9db4ae1c9971bef5c787ac6c88386"
+    },
+    {
+      "version": "3.0a",
+      "created_at": "2019-12-01T08:55:42Z",
+      "tarball_sha256": "4ad1df28b4afa969e59c08061b45082fdc49ff512f30fc8e43217d7b0e5f8db9"
+    }
+  ]
+}
